@@ -41,8 +41,8 @@ let me=null,creating=false,db={curricula:[],students:[],team:[]};
 const rows=async q=>(await q.get()).docs.map(d=>({id:d.id,...d.data()}));
 async function loadAll(){
   const[c,s]=await Promise.all([rows(fs.collection('curricula').where('org','==',ORG)),rows(fs.collection('students').where('org','==',ORG))]);
-  db.curricula=c.map(x=>({id:x.id,name:x.name,modules:x.modules||[]})).sort((a,b)=>a.name.localeCompare(b.name));
-  db.students=s.map(x=>({id:x.id,name:x.name,cid:x.cid,cids:x.cids||(x.cid?[x.cid]:[]),photo:x.photo,doneIds:x.doneIds||[]})).sort((a,b)=>a.name.localeCompare(b.name));
+  db.curricula=c.map(x=>({id:x.id,name:x.name,modules:x.modules||[],days:x.days||0})).sort((a,b)=>a.name.localeCompare(b.name));
+  db.students=s.map(x=>({id:x.id,name:x.name,cid:x.cid,cids:x.cids||(x.cid?[x.cid]:[]),photo:x.photo,attendance:x.attendance||{},doneIds:x.doneIds||[]})).sort((a,b)=>a.name.localeCompare(b.name));
   db.team=me.role==='admin'?await rows(fs.collection('profiles')):[];}
 async function mkProfile(u,name){const first=!(await fs.doc('config/admin').get()).exists,b=fs.batch();
   if(first)b.set(fs.doc('config/admin'),{uid:u.uid});
@@ -62,11 +62,13 @@ function shrink(f,cb){const r=new FileReader();r.onload=()=>{const i=new Image()
 function setPhoto(id,f){if(!f)return;shrink(f,async d=>{try{await fs.doc('students/'+id).update({photo:d});db.students.find(x=>x.id===id).photo=d;render()}catch(e){alert(e.message)}})}
 const cur=id=>db.curricula.find(c=>c.id===id);
 const lessons=c=>c?c.modules.flatMap(m=>m.lessons.map(l=>({...l,mod:m.title}))):[];
+const ATT={P:'Present',L:'Late',A:'Absent'};
+function attOf(s,c){const m=((s.attendance||{})[c.id])||{},d=Object.keys(m).sort();let P=0,L=0,A=0;d.forEach(k=>{const v=m[k];if(v==='P')P++;else if(v==='L')L++;else if(v==='A')A++});const att=P+L,tot=c.days||0;return{m,d,P,L,A,att,tot,pct:tot?Math.round(att/tot*100):null}}
 const cids=s=>Array.isArray(s.cids)?s.cids:(s.cid?[s.cid]:[]);
-const lesAll=id=>{for(const c of db.curricula)for(const m of c.modules)for(const l of m.lessons)if(l.id===id)return{...l,mod:m.title,cname:c.name};return null};
+const lesAll=id=>{for(const c of db.curricula)for(const m of c.modules)for(const l of m.lessons)if(l.id===id)return{...l,mod:m.title,cname:c.name,cid:c.id};return null};
 function stats(s){
   const done=new Set(s.doneIds||[]);
-  const byC=cids(s).map(id=>cur(id)).filter(Boolean).map(c=>{const L=lessons(c);const n=L.filter(l=>done.has(l.id)).length;return{c,L,n,pct:L.length?Math.round(n/L.length*100):0,next:L.find(l=>!done.has(l.id))}});
+  const byC=cids(s).map(id=>cur(id)).filter(Boolean).map(c=>{const L=lessons(c);const n=L.filter(l=>done.has(l.id)).length;return{c,L,n,pct:L.length?Math.round(n/L.length*100):0,next:L.find(l=>!done.has(l.id)),a:attOf(s,c)}});
   const L=byC.flatMap(b=>b.L),n=byC.reduce((a,b)=>a+b.n,0),next=(byC.find(b=>b.next)||{}).next;
   const rs=[...(s.records||[])].sort((a,b)=>a.date<b.date?1:-1);
   const weak=[...new Set(rs.filter(r=>r.struggles||r.rating<=2).slice(0,5).map(r=>r.struggles||('Low rating in '+(lesAll(r.lid)||{}).title)))];
@@ -116,10 +118,14 @@ function profile(){
   <div class="card next"><b>Train next:</b>${x.byC.map(b=>`<div>${esc(b.c.name)}: ${b.next?esc(b.next.mod)+' → '+esc(b.next.title):'complete'}</div>`).join('')||' no curriculum yet'}
   <div class="mu" style="margin-top:4px">${last?'Last session '+esc(last.date)+' by '+esc(last.trainer)+': '+esc((lesAll(last.lid)||{}).title)+(last.done?'':' (not yet mastered, repeat)'):'No sessions yet'}</div>
   ${x.weak.length?`<div style="margin-top:6px"><b>Weak areas:</b> ${x.weak.map(esc).join('; ')}</div>`:''}</div>
+  <div class="card"><b>Attendance</b>
+  <div class="row"><input type="date" id="atd" value="${today}"><select id="atc">${x.byC.map(b=>`<option value="${b.c.id}">${esc(b.c.name)}</option>`).join('')}</select><select id="ats"><option value="P">Present</option><option value="L">Late</option><option value="A">Absent</option></select><button class="p" onclick="markFromForm('${s.id}')">Mark</button></div>
+  ${x.byC.map(b=>`<div style="margin-top:6px"><b>${esc(b.c.name)}:</b> attended ${b.a.att}${b.a.tot?' of '+b.a.tot+' days ('+b.a.pct+'%)':' days'}${b.a.L?' · late '+b.a.L:''}${b.a.A?' · absent '+b.a.A:''}${b.a.d.length?`<details><summary class="mu">Show days</summary>${b.a.d.map(k=>`<span style="display:inline-block;margin:2px;padding:2px 8px;border-radius:10px;background:var(--bd);font-size:12px">${esc(k)} ${ATT[b.a.m[k]]} <a href="#" style="color:inherit" onclick="markAtt('${s.id}','${b.c.id}','${k}',null);return false">✕</a></span>`).join('')}</details>`:''}</div>`).join('')||'<p class="mu">Add a curriculum first.</p>'}</div>
   <div class="card"><b>Log a session</b>
   <div class="row"><input type="date" id="rd" value="${today}"><input id="rt" placeholder="Trainer" value="${esc(me.name)}"></div>
   <div class="row"><select id="rl">${lessonOpts(x,x.next&&x.next.id)}</select><select id="rr">${rateOpts(3)}</select></div>
   <label><input type="checkbox" id="rx" checked style="width:auto"> Lesson completed / mastered</label>
+  <label style="display:block;margin-top:4px"><input type="checkbox" id="rp" checked style="width:auto"> Also mark present on this date</label>
   <div class="row"><input id="rk" placeholder="Skills gained"><input id="rs" placeholder="Struggles"></div>
   <textarea id="ro" style="min-height:60px" placeholder="Notes for the next trainer"></textarea>
   <button class="p" onclick="addRec('${s.id}')">Save session</button></div>
@@ -127,10 +133,10 @@ function profile(){
   ${r.skills?`<div>Skills: ${esc(r.skills)}</div>`:''}${r.struggles?`<div>Struggles: ${esc(r.struggles)}</div>`:''}${r.notes?`<div>${esc(r.notes)}</div>`:''}
   <div class="row" style="margin:8px 0 0"><button onclick="EID='${r.id}';render()">Edit</button>${canDel(r)?`<button onclick="delRec('${s.id}','${r.id}')">Delete</button>`:''}</div></div>`).join('')||'<p class="mu">No sessions logged.</p>'}`;
 }
-async function addRec(id){const s=db.students.find(x=>x.id===id),r={studentId:id,date:$('rd').value,trainer:$('rt').value||me.name,lid:$('rl').value,rating:+$('rr').value,done:$('rx').checked,skills:$('rk').value,struggles:$('rs').value,notes:$('ro').value,createdBy:me.id,org:ORG};
+async function addRec(id){const s=db.students.find(x=>x.id===id),mark=$('rp').checked,r={studentId:id,date:$('rd').value,trainer:$('rt').value||me.name,lid:$('rl').value,rating:+$('rr').value,done:$('rx').checked,skills:$('rk').value,struggles:$('rs').value,notes:$('ro').value,createdBy:me.id,org:ORG};
   try{const b=fs.batch(),ref=fs.collection('records').doc();b.set(ref,{...r,createdAt:TS()});
     if(r.done)b.update(fs.doc('students/'+id),{doneIds:firebase.firestore.FieldValue.arrayUnion(r.lid)});await b.commit();
-    s.records.push({...r,id:ref.id});if(r.done&&!s.doneIds.includes(r.lid))s.doneIds.push(r.lid);render()}catch(e){alert(e.message)}}
+    s.records.push({...r,id:ref.id});if(r.done&&!s.doneIds.includes(r.lid))s.doneIds.push(r.lid);const LL=lesAll(r.lid);if(mark&&LL&&!(((s.attendance||{})[LL.cid]||{})[r.date]))await markAtt(id,LL.cid,r.date,'P');render()}catch(e){alert(e.message)}}
 async function syncDone(s){const ids=[...new Set(s.records.filter(r=>r.done).map(r=>r.lid))];await fs.doc('students/'+s.id).update({doneIds:ids});s.doneIds=ids}
 async function saveRec(sid,rid){const s=db.students.find(x=>x.id===sid),r=s.records.find(x=>x.id===rid),
   u={date:$('ed').value||r.date,lid:$('el').value,rating:+$('er').value,done:$('ex').checked,skills:$('ek').value,struggles:$('es').value,notes:$('eo').value,editedBy:me.name};
@@ -143,6 +149,10 @@ async function remCur(id,cid){const s=db.students.find(x=>x.id===id),c=cur(cid);
   if(!confirm('Take "'+(c?c.name:'this curriculum')+'" away from '+s.name+'?\n\nHer or his sessions stay in History. If you add the curriculum back later, the progress returns.'))return;
   const l=cids(s).filter(x=>x!==cid);
   try{await fs.doc('students/'+id).update({cids:l});s.cids=l;render()}catch(e){alert(e.message)}}
+async function markAtt(sid,cid,date,st){const s=db.students.find(x=>x.id===sid);
+  try{const FV=firebase.firestore.FieldValue;await fs.doc('students/'+sid).set({attendance:{[cid]:{[date]:st===null?FV.delete():st}}},{merge:true});
+    s.attendance=s.attendance||{};s.attendance[cid]=s.attendance[cid]||{};if(st===null)delete s.attendance[cid][date];else s.attendance[cid][date]=st;render()}catch(e){alert(e.message)}}
+function markFromForm(sid){const cid=$('atc').value,d=$('atd').value,st=$('ats').value;if(!cid||!d)return alert('Choose a date and a curriculum first.');markAtt(sid,cid,d,st)}
 async function addCur(id){const s=db.students.find(x=>x.id===id),c=$('ac').value;if(!c)return;const l=[...cids(s),c];
   try{await fs.doc('students/'+id).update({cids:l});s.cids=l;render()}catch(e){alert(e.message)}}
 async function delStu(id){if(!confirm('Delete this student and all records?'))return;
@@ -154,6 +164,7 @@ function curricula(){
   if(CID!==null){const c=cur(CID)||{name:'',modules:[]};
     const txt=c.modules.map(m=>'# '+m.title+'\n'+m.lessons.map(l=>l.title).join('\n')).join('\n\n');
     return `<button onclick="CID=null;render()">← Back</button><div class="card"><input id="cname" style="width:100%" placeholder="Curriculum name (e.g. Basic Robotics, Level 1)" value="${esc(c.name)}">
+    <div class="row"><label class="mu" style="flex:2">Programme length in days (optional, used for the attendance percentage)</label><input id="cdays" type="number" min="0" style="max-width:110px" value="${c.days||''}"></div>
     <p class="mu">Type one lesson per line. Start a line with # for a module title. Any subject works.</p>
     <textarea id="ctx" style="min-height:260px" placeholder="# Module 1: Basics&#10;Lesson one&#10;Lesson two&#10;&#10;# Module 2: Next topic&#10;Lesson three">${esc(txt)}</textarea>
     <div class="row"><button class="p" onclick="saveCur()">Save curriculum</button>${cur(CID)&&me.role==='admin'?`<button onclick="delCur()">Delete</button>`:''}</div></div>`}
@@ -165,9 +176,9 @@ async function saveCur(){
   $('ctx').value.split('\n').map(t=>t.trim()).filter(Boolean).forEach(t=>{
     if(t[0]==='#'){m={title:t.replace(/^#+\s*/,''),lessons:[]};mods.push(m)}
     else{if(!m){m={title:'General',lessons:[]};mods.push(m)}const o=oldL.find(l=>l.title===t);m.lessons.push({id:o?o.id:uid(),title:t})}});
-  const name=$('cname').value.trim()||'Untitled curriculum';
-  try{if(old){await fs.doc('curricula/'+old.id).update({name,modules:mods});old.name=name;old.modules=mods}
-    else{const r=await fs.collection('curricula').add({name,modules:mods,org:ORG,createdAt:TS()});db.curricula.push({id:r.id,name,modules:mods})}
+  const name=$('cname').value.trim()||'Untitled curriculum',days=Math.max(0,parseInt($('cdays').value)||0);
+  try{if(old){await fs.doc('curricula/'+old.id).update({name,modules:mods,days});old.name=name;old.modules=mods;old.days=days}
+    else{const r=await fs.collection('curricula').add({name,modules:mods,days,org:ORG,createdAt:TS()});db.curricula.push({id:r.id,name,modules:mods,days})}
     CID=null;render()}catch(e){alert(e.message)}}
 async function delCur(){if(db.students.some(s=>cids(s).includes(CID)))return alert('Students are using this curriculum. Delete or move them first.');
   if(!confirm('Delete curriculum?'))return;try{await fs.doc('curricula/'+CID).delete();db.curricula=db.curricula.filter(c=>c.id!==CID);CID=null;render()}catch(e){alert(e.message)}}
@@ -178,6 +189,7 @@ function report(s){const x=stats(s);
   ${x.byC.map(b=>`<p><b>${esc(b.c.name)}:</b> ${b.n}/${b.L.length} lessons (${b.pct}%). <b>Next lesson:</b> ${b.next?esc(b.next.mod+' → '+b.next.title):'complete'}</p>`).join('')}
   ${x.weak.length?`<p><b>Weak areas:</b> ${x.weak.map(esc).join('; ')}</p>`:''}
   <h2 style="color:${BRAND.c1}">Curriculum checklist</h2>${x.byC.map(b=>`<h3>${esc(b.c.name)}</h3>`+b.c.modules.map(m=>`<h4>${esc(m.title)}</h4><ul>${m.lessons.map(l=>`<li>${x.done.has(l.id)?'[Done]':'[ ]'} ${esc(l.title)}</li>`).join('')}</ul>`).join('')).join('')}
+  <h2 style="color:${BRAND.c1}">Attendance</h2>${x.byC.map(b=>`<p><b>${esc(b.c.name)}:</b> attended ${b.a.att}${b.a.tot?' of '+b.a.tot+' days ('+b.a.pct+'%)':' days'}${b.a.L?', late '+b.a.L:''}${b.a.A?', absent '+b.a.A:''}.${b.a.d.length?'<br>Days: '+b.a.d.map(k=>esc(k)+' ('+ATT[b.a.m[k]].toLowerCase()+')').join(', '):''}</p>`).join('')||'<p>No curriculum.</p>'}
   <h2 style="color:${BRAND.c1}">Session history</h2><table border="1" cellspacing="0" cellpadding="5" style="border-collapse:collapse;width:100%;font-size:11pt"><tr style="background:${BRAND.c1};color:#fff"><th>Date</th><th>Trainer</th><th>Lesson</th><th>Rating</th><th>Skills / struggles / notes</th></tr>
   ${[...x.rs].reverse().map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.trainer)}</td><td>${esc((lesAll(r.lid)||{}).title)}${r.done?'':' (repeat)'}</td><td>${r.rating}/5</td><td>${esc([r.skills&&'Skills: '+r.skills,r.struggles&&'Struggles: '+r.struggles,r.notes].filter(Boolean).join(' | '))}</td></tr>`).join('')}</table></div>`}
 function dl(id,type){const s=db.students.find(x=>x.id===id),h=report(s);
